@@ -1554,34 +1554,38 @@ html[data-theme="light"] .ai-block { background: var(--panel-2); }
       window.GROQ_SERVER_BASE = base;
       window.GROQ_BOOTSTRAP_MODEL = window.GROQ_BOOTSTRAP_MODEL || "openai/gpt-oss-120b";
 
-      if (isWeb) {
-        window.GROQ_BOOTSTRAP_PROXY = window.GROQ_BOOTSTRAP_PROXY || base + "/api/groq";
-        window.GROQ_SERVER_PROBE = Promise.resolve({ ok: true, reason: "served" });
-        document.documentElement.classList.remove("no-server");
-        return;
-      }
-
       document.documentElement.classList.add("no-server");
       window.GROQ_BOOTSTRAP_PROXY = "";
+      window.TRACEON_SCHOLAR_PROXY = "";
+      window.GROQ_SERVER_PROBE_RESULT = null;
       window.GROQ_SERVER_PROBE = (async function () {
         try {
           var controller = new AbortController();
-          var timer = setTimeout(function () { controller.abort(); }, 1600);
+          var timer = setTimeout(function () { controller.abort(); }, isWeb ? 4000 : 1600);
           var response = await fetch(base + "/api/health", {
             method: "GET", cache: "no-store", signal: controller.signal
           });
           clearTimeout(timer);
-          if (!response.ok) return { ok: false, reason: "http_" + response.status };
+          if (!response.ok) {
+            window.GROQ_SERVER_PROBE_RESULT = { ok: false, reason: "http_" + response.status };
+            return window.GROQ_SERVER_PROBE_RESULT;
+          }
           var data = null;
           try { data = await response.json(); } catch (_) {}
+          if (data && data.scholar_proxy) {
+            window.TRACEON_SCHOLAR_PROXY = base + "/api/scholar";
+          }
           if (data && data.groq_configured) {
             window.GROQ_BOOTSTRAP_PROXY = base + "/api/groq";
             document.documentElement.classList.remove("no-server");
-            return { ok: true, reason: "local_server" };
+            window.GROQ_SERVER_PROBE_RESULT = { ok: true, reason: isWeb ? "vercel_server" : "local_server" };
+            return window.GROQ_SERVER_PROBE_RESULT;
           }
-          return { ok: false, reason: "keys_not_configured" };
+          window.GROQ_SERVER_PROBE_RESULT = { ok: false, reason: "keys_not_configured" };
+          return window.GROQ_SERVER_PROBE_RESULT;
         } catch (_) {
-          return { ok: false, reason: "offline" };
+          window.GROQ_SERVER_PROBE_RESULT = { ok: false, reason: "offline" };
+          return window.GROQ_SERVER_PROBE_RESULT;
         }
       })();
     })();
@@ -2325,7 +2329,11 @@ html[data-theme="light"] .ai-block { background: var(--panel-2); }
       const timer = setTimeout(() => controller.abort(), timeout);
       let response = null;
       try {
-        response = await fetch(target.toString(), { headers, signal: controller.signal });
+        const scholarProxy = window.TRACEON_SCHOLAR_PROXY || "";
+        const useScholarProxy = Boolean(scholarProxy) && !headers["x-api-key"] && /^https:\/\/(www\.ebi\.ac\.uk|eutils\.ncbi\.nlm\.nih\.gov|api\.plos\.org|api\.semanticscholar\.org|doaj\.org|api\.openalex\.org|api\.crossref\.org)\//.test(target.toString());
+        const requestUrl = useScholarProxy ? `${scholarProxy}?url=${encodeURIComponent(target.toString())}` : target.toString();
+        const requestHeaders = useScholarProxy ? { Accept: headers.Accept || "application/json" } : headers;
+        response = await fetch(requestUrl, { headers: requestHeaders, signal: controller.signal });
       } catch (fetchErr) {
         const timedOut = fetchErr && fetchErr.name === "AbortError";
         lastError = Object.assign(new Error(timedOut ? "timeout" : "network"), { code: timedOut ? "timeout" : "network" });
@@ -3146,7 +3154,7 @@ html[data-theme="light"] .ai-block { background: var(--panel-2); }
      GROQ AI SYNTHESIS LAYER
      ========================================================================= */
 
-  const GROQ_CHAT_ENDPOINT = "https://https://api.groq.com/openai/v1/chat/completions/openai/v1/chat/completions";
+  const GROQ_CHAT_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
   const GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b";
   const GROQ_TIMEOUT_MS = 95000;
   const GROQ_PRELOADED_KEYS = [];
@@ -4477,7 +4485,7 @@ html[data-theme="light"] .ai-block { background: var(--panel-2); }
     [
       { name: "Google Scholar", url: `https://scholar.google.com/scholar?q=${q}` },
       { name: state.lang === "ar" ? "بنك المعرفة المصري (EKB)" : "Egyptian Knowledge Bank (EKB)", url: `https://www.ekb.eg/ar/web/guest/search?q=${q}` },
-      { name: "PubMed Central", url: `https://pubmed.ncbi.nlm.nih.gov/?term=${q}` },
+      { name: "PubMed / NCBI", url: `https://pubmed.ncbi.nlm.nih.gov/?term=${q}` },
       { name: "Scopus Preview", url: `https://www.scopus.com/results/results.uri?src=s&sot=b&s=${q}` }
     ].forEach(l => wrap.append(createLink(l.url, `↗️ ${l.name}`, "ext-btn")));
   }
@@ -5036,6 +5044,11 @@ html[data-theme="light"] .ai-block { background: var(--panel-2); }
     } else if ($("#groqKey") && $("#groqKey").value.trim()) {
       status.textContent = state.lang === "ar" ? "🔑 تم حفظ مفتاح Groq محلياً." : "🔑 Groq API key loaded locally.";
       status.className = "ai-status ok";
+    } else if (window.GROQ_SERVER_PROBE_RESULT && window.GROQ_SERVER_PROBE_RESULT.reason === "keys_not_configured") {
+      status.textContent = state.lang === "ar"
+        ? "⚠️ الباك إند متصل، لكن مفتاح GROQ_API_KEY غير مضبوط بعد في إعدادات Vercel."
+        : "⚠️ Backend is online, but GROQ_API_KEY is not set yet in Vercel Environment Variables.";
+      status.className = "ai-status";
     } else {
       status.textContent = state.lang === "ar"
         ? "ℹ️ الوضع المحمول جاهز: البحث في ٧ قواعد بيانات والتحليل الحسابي يعملان بدون أي مفتاح (Groq اختياري)."
